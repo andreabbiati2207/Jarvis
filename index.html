@@ -709,6 +709,18 @@ const STRUMENTI = [
   strumento("luminosita", "Regola la luminosità dello schermo del computer (funziona sugli schermi dei portatili).", { valore:{ type:"string", description:"su, giu, oppure un numero da 5 a 100" } }, ["valore"]),
   strumento("stato_computer", "Stato del computer: batteria, uso di processore e memoria, spazio libero sul disco, rete Wi-Fi, da quante ore è acceso."),
   strumento("spegni_computer", "Spegne o riavvia il computer tra un minuto (l'utente deve confermare), oppure annulla uno spegnimento in programma.", { modo:{ type:"string", enum:["spegni", "riavvia", "annulla"] } }, ["modo"]),
+  strumento("crea_regola", "Crea o modifica una regola automatica: Jarvis la esegue da solo sul computer, anche a pagina chiusa. L'utente deve confermare. " +
+    "Quando: orario (ora HH:MM, giorni 1=lunedì ... 7=domenica, vuoto = ogni giorno), avvio (accensione del computer), prima_evento (minuti prima di un impegno del calendario, filtro facoltativo sul titolo), email (email importante in arrivo, filtri facoltativi su mittente e oggetto). " +
+    "Azioni: parla (valore: frase; può contenere {titolo} {minuti} {mittente} {oggetto}), notifica (valore: testo per il telefono), routine (valore: nome di una routine esistente), briefing, briefing_telefono, domani (riepilogo di domani), apri_app (valore: nome dell'app), apri_sito (valore: indirizzo https), apri_link_riunione (solo con prima_evento), avvisa_email e riassunto_email (solo con email).",
+    { nome:{ type:"string", description:"nome breve della regola" },
+      quando:{ type:"object", properties:{ tipo:{ type:"string", enum:["orario", "avvio", "prima_evento", "email"] }, ora:{ type:"string" },
+        giorni:{ type:"array", items:{ type:"integer" } }, minuti:{ type:"integer" }, titolo_contiene:{ type:"string" }, mittente:{ type:"string" }, oggetto_contiene:{ type:"string" } }, required:["tipo"] },
+      azioni:{ type:"array", items:{ type:"object", properties:{ tipo:{ type:"string", enum:["parla", "notifica", "routine", "briefing", "briefing_telefono", "domani", "apri_app", "apri_sito", "apri_link_riunione", "avvisa_email", "riassunto_email"] }, valore:{ type:"string" } }, required:["tipo"] } } },
+    ["nome", "quando", "azioni"]),
+  strumento("elenca_regole", "Elenco delle regole automatiche, con descrizione e stato."),
+  strumento("gestisci_regola", "Gestisce una regola automatica esistente: pausa, riattiva, prova (la esegue subito), elimina (l'utente deve confermare).",
+    { nome:{ type:"string" }, operazione:{ type:"string", enum:["pausa", "riattiva", "prova", "elimina"] } }, ["nome", "operazione"]),
+  strumento("registro_azioni", "Cosa ha fatto Jarvis da solo con le regole automatiche (oggi o negli ultimi giorni).", { giorni:{ type:"integer" } }),
   strumento("cerca_file", "Cerca file e cartelle sul computer dell'utente (nome, tipo, data; se serve anche dentro il contenuto). Restituisce fino a 10 risultati, ognuno con un id da usare con usa_file.",
     { testo:{ type:"string", description:"cosa cercare in parole semplici, es. 'pdf bolletta novembre', 'foto di ieri', 'presentazione rinascimento'" },
       tipo:{ type:"string", enum:["pdf", "word", "excel", "powerpoint", "foto", "video", "musica", "archivio", "testo", "cartella"] },
@@ -778,6 +790,7 @@ const ISTRUZIONI_STRUMENTI =
   "Le email si inviano solo con proponi_email e la conferma la chiede il sistema: non chiederla tu. " +
   "Per aprire un programma che non è nell'elenco di apri_programma usa apri_applicazione; per le finestre già aperte usa gestisci_finestra. " +
   "Per lavorare dentro Word, Excel o PowerPoint già aperti usa gli strumenti word, excel e powerpoint; prima di modificare un contenuto che non conosci leggilo con l'operazione leggi. " +
+  "Se l'utente chiede di fare qualcosa in automatico o ogni volta che succede qualcosa (a un orario, all'accensione, prima di un impegno, quando arriva un'email), crea una regola con crea_regola. " +
   "Per trovare, aprire o riordinare i file dell'utente usa cerca_file e poi usa_file con l'id del risultato. " +
   "Se non è chiaro in quale programma lavorare, guarda finestre_aperte o chiedilo. crea_documento_word, crea_presentazione e crea_foglio_excel creano invece un file nuovo e completo. " +
   "Le routine si creano con crea_routine e si avviano con avvia_routine. I promemoria arrivano anche sul telefono; con notifica_telefono puoi mandare al telefono un testo che l'utente vuole avere con sé. " +
@@ -871,6 +884,40 @@ const ESEGUI = {
     if (a.modo === "annulla") { const r = await agenteDati({ azione:"energia", modo:"annulla" }); return !r ? "errore" : r.nienteDaAnnullare ? "non c'era nessuno spegnimento in programma" : "spegnimento annullato"; }
     if (!["spegni", "riavvia"].includes(a.modo)) return "modo non valido";
     confermaEnergia(a.modo); return "FERMA: la conferma viene chiesta all'utente dal sistema";
+  },
+  async crea_regola(a) {
+    if (!agenteAttivo) return NON_COLLEGATO;
+    const regola = { nome:a.nome, quando:a.quando, azioni:a.azioni };
+    const r = await agenteDati({ azione:"regola_prova", regola });
+    if (!r) return "errore di comunicazione con l'agente (dettagli nel registro)";
+    chiediConferma(`${r.esiste ? "Modifico" : "Creo"} la regola ${r.nome}: ${r.descrizione}. Dica sì per salvarla.`, async () => {
+      const s = await agenteDati({ azione:"regola_salva", regola });
+      await parla(s ? `Regola ${r.nome} salvata, signore. Da ora ci penso io.` : "Non sono riuscito a salvarla, signore. Il motivo è nel registro.");
+    });
+    return "FERMA: la conferma viene chiesta all'utente dal sistema";
+  },
+  async elenca_regole() {
+    if (!agenteAttivo) return NON_COLLEGATO;
+    const r = await agenteDati({ azione:"regole_leggi" });
+    return r ? JSON.stringify({ tutte_attive:r.attive, regole:r.regole }) : "errore";
+  },
+  async gestisci_regola(a) {
+    if (!agenteAttivo) return NON_COLLEGATO;
+    if (a.operazione === "elimina") {
+      chiediConferma(`Elimino la regola ${a.nome}? Dica sì per confermare.`, async () => {
+        const r = await agenteDati({ azione:"regola_elimina", nome:a.nome });
+        await parla(r ? `Regola ${r.nome} eliminata, signore.` : "Non ci sono riuscito, signore.");
+      });
+      return "FERMA: la conferma viene chiesta all'utente dal sistema";
+    }
+    const r = a.operazione === "prova" ? await agenteDati({ azione:"regola_esegui", nome:a.nome })
+      : await agenteDati({ azione:"regola_attiva", nome:a.nome, attiva:a.operazione === "riattiva" });
+    return r ? JSON.stringify(r) : "errore (regola non trovata?)";
+  },
+  async registro_azioni(a) {
+    if (!agenteAttivo) return NON_COLLEGATO;
+    const r = await agenteDati({ azione:"registro", giorni:a.giorni });
+    return r ? JSON.stringify(r.voci) : "errore";
   },
   async cerca_file(a) {
     if (!agenteAttivo) return NON_COLLEGATO;
@@ -1093,6 +1140,73 @@ async function apriInstallata(nome) {
   await parla(`Non trovo ${nome} tra i programmi installati, signore.`);
 }
 
+// ----- Regole automatiche (le esegue l'agente sul PC, anche a pagina chiusa) -----
+setInterval(async () => {                               // se l'agente ha qualcosa da dire, lo dice la pagina con la sua voce
+  if (TELEFONO || !agenteAttivo) return;
+  const puoParlare = attivo && !parlando && !occupato && !inAttesa;
+  const r = await agenteDati({ azione:"voce_coda", attivo, puoParlare });
+  if (!r?.messaggi?.length) return;
+  occupato = true;
+  try { await dici(r.messaggi); } finally { occupato = false; finestraFino = Date.now() + FINESTRA_MS; }
+}, 3000);
+async function regoleDati(dati) {
+  if (!agenteAttivo) return { errore:"Per le regole serve il computer acceso" };
+  return (await agenteDati(dati)) || { errore:"Non ci sono riuscito, il motivo è nel registro" };
+}
+async function elencaRegole() {
+  const r = await regoleDati({ azione:"regole_leggi" });
+  if (r.errore) { await parla(r.errore + ", signore."); return; }
+  if (!r.regole.length) { await parla("Non ha ancora regole automatiche, signore. Per esempio dica: crea una regola che ogni mattina alle 8 mi fa il briefing."); return; }
+  r.regole.forEach(x => scrivi("", `Regola ${x.nome}${x.attiva ? "" : " (in pausa)"}: ${x.descrizione}`, "sys"));
+  await dici([`Ha ${r.regole.length === 1 ? "una regola" : r.regole.length + " regole"}${r.attive ? "" : ", tutte in pausa"}.`,
+              ...r.regole.slice(0, 6).map(x => `${x.nome}${x.attiva ? "" : ", in pausa"}: ${x.descrizione}.`)]);
+}
+async function registroAzioni() {
+  const r = await regoleDati({ azione:"registro" });
+  if (r.errore) { await parla(r.errore + ", signore."); return; }
+  if (!r.voci.length) { await parla("Oggi non ho fatto nulla da solo, signore."); return; }
+  r.voci.forEach(v => scrivi("", `${v.ora} · ${v.regola}: ${v.esito}`, "sys"));
+  await dici([`Oggi ho agito da solo ${r.voci.length === 1 ? "una volta" : r.voci.length + " volte"}.`, ...r.voci.slice(-5).map(v => `Alle ${v.ora}, ${v.regola}.`)]);
+}
+async function comandoRegole(c) {
+  let m;
+  if (/\b(crea|nuova|aggiungi|imposta|modifica)\b.*\bregol[ae]\b/.test(c)) { await (CHIAVE_GROQ ? rispondiConStrumenti(c) : parla("Per creare le regole serve la chiave Groq, signore.")); return true; }
+  if (/^(quali|che|elenca|dimmi|leggimi)\b.*\bregol[ae]\b/.test(c)) { await elencaRegole(); return true; }
+  if (/cosa hai fatto (oggi|da solo|in automatico)|registro (delle azioni|delle regole|automatico)/.test(c)) { await registroAzioni(); return true; }
+  if (/^(sospendi|disattiva|ferma|metti in pausa) (tutte )?le regole$/.test(c) || /^(riattiva|attiva|riprendi) (tutte )?le regole$/.test(c)) {
+    const accese = /^(riattiva|attiva|riprendi)/.test(c);
+    const r = await regoleDati({ azione:"regola_attiva", attiva:accese });
+    await parla(r.errore ? r.errore + ", signore." : accese ? "Regole automatiche riattivate, signore." : "Regole automatiche in pausa. Non farò nulla da solo finché non me lo dice.");
+    return true;
+  }
+  if ((m = c.match(/^(sospendi|disattiva|metti in pausa|riattiva|attiva) la regola (.+)$/))) {
+    const r = await regoleDati({ azione:"regola_attiva", nome:m[2], attiva:/^(riattiva|attiva)$/.test(m[1]) });
+    await parla(r.errore ? r.errore + ", signore." : `Regola ${r.nome} ${r.attiva ? "riattivata" : "in pausa"}, signore.`);
+    return true;
+  }
+  if ((m = c.match(/^(elimina|cancella|rimuovi) la regola (.+)$/))) {
+    const nome = m[2];
+    chiediConferma(`Elimino la regola ${nome}? Dica sì per confermare.`, async () => {
+      const r = await regoleDati({ azione:"regola_elimina", nome });
+      await parla(r.errore ? r.errore + ", signore." : `Regola ${r.nome} eliminata, signore.`);
+    });
+    await parla(confermaPendente.domanda); return true;
+  }
+  if ((m = c.match(/^(prova|testa) la regola (.+)$/))) {
+    const r = await regoleDati({ azione:"regola_esegui", nome:m[2] });
+    await parla(r.errore ? r.errore + ", signore." : `Ho provato la regola ${r.nome}.`);
+    if (r.esito) scrivi("", "Esito: " + r.esito, "sys");
+    return true;
+  }
+  if (/salva la chiave groq sul (computer|pc)|copia la chiave groq sul (computer|pc)/.test(c)) {
+    if (!CHIAVE_GROQ) { await parla("Su questo dispositivo non ho una chiave Groq da copiare, signore."); return true; }
+    const r = await regoleDati({ azione:"groq_chiave", chiave:CHIAVE_GROQ });
+    await parla(r.errore ? r.errore + ", signore." : "Fatto: ora anche l'agente sul computer può usare Groq, signore.");
+    return true;
+  }
+  return false;
+}
+
 // ----- File: cercare, aprire, mostrare, e (con conferma) rinominare, spostare, copiare, cestinare -----
 const PAROLE_FILE = /\b(file|documento|pdf|foto|fotografi[ae]|immagine|video|filmato|presentazione|foglio|cartella|canzone|archivio|zip|screenshot)\b/;
 const DESTINAZIONI = [[/documenti/, "documenti"], [/download|scaricati/, "download"], [/desktop|scrivania/, "desktop"], [/immagini|foto/, "immagini"],
@@ -1292,6 +1406,7 @@ async function eseguiComando(c) {
   else if (/^(routine|modalit[àa])\s+(.+)$/.test(c)) await avviaRoutineNome(c.replace(/^(routine|modalit[àa])\s+/, ""));
   else if (/^(quali|che|elenca|dimmi|mostrami)\b.*\broutine\b/.test(c)) await elencaRoutine();
   else if (/^(elimina|cancella|rimuovi)\s+(la\s+)?(routine|modalit[àa])\s+(.+)$/.test(c)) await eliminaRoutine(c.match(/(routine|modalit[àa])\s+(.+)$/)[2]);
+  else if (await comandoRegole(c)) {}
   else if (/\b(prova|testa|test)\b.*\bnotific/.test(c) || /\bnotifica di prova\b/.test(c)) await provaNotifiche();
   else if (/\b(disattiva|spegni|silenzia|sospendi|metti in pausa)\b.*\b(notific|avvisi)/.test(c)) await impostaNotifiche(false);
   else if (/\b(riattiva|attiva|riaccendi|riprendi)\b.*\b(notific|avvisi)/.test(c)) await impostaNotifiche(true);
